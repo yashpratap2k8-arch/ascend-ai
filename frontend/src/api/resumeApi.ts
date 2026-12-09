@@ -1,0 +1,218 @@
+import { api } from "./client";
+import type {
+  AIEnvelope,
+  AIGrammarOutput,
+  AIProjectImproveOutput,
+  AIReviewOutput,
+  AISkillOrganizeOutput,
+  AIStatus,
+  AISummaryOutput,
+  Education,
+  EducationPayload,
+  Experience,
+  ExperiencePayload,
+  PersonalDetails,
+  PreviewData,
+  Project,
+  ProjectPayload,
+  Resume,
+  ResumeListItem,
+  ResumeVersion,
+  Skill,
+  SkillPayload,
+  TemplateId,
+} from "../types/resume";
+
+export const resumeApi = {
+  listResumes: async (): Promise<ResumeListItem[]> => {
+    const res = await api.get<ResumeListItem[]>("/api/resumes");
+    return res.data;
+  },
+
+  getResume: async (id: number): Promise<Resume> => {
+    const res = await api.get<Resume>(`/api/resumes/${id}`);
+    return res.data;
+  },
+
+  createResume: async (payload: {
+    label: string;
+    summary?: string;
+    template_id?: TemplateId;
+    personal_details?: Partial<PersonalDetails>;
+  }): Promise<Resume> => {
+    const res = await api.post<Resume>("/api/resumes", payload);
+    return res.data;
+  },
+
+  seedSampleResume: async (): Promise<Resume> => {
+    const res = await api.post<Resume>("/api/resumes/seed-sample");
+    return res.data;
+  },
+
+  updateResume: async (
+    id: number,
+    payload: {
+      label?: string;
+      summary?: string;
+      template_id?: TemplateId;
+      personal_details?: Partial<PersonalDetails>;
+    }
+  ): Promise<Resume> => {
+    const res = await api.patch<Resume>(`/api/resumes/${id}`, payload);
+    return res.data;
+  },
+
+  deleteResume: async (id: number): Promise<void> => {
+    await api.delete(`/api/resumes/${id}`);
+  },
+
+  upsertPersonalDetails: async (id: number, payload: PersonalDetails): Promise<PersonalDetails> => {
+    const res = await api.put<PersonalDetails>(`/api/resumes/${id}/personal-details`, payload);
+    return res.data;
+  },
+
+  addEducation: async (resumeId: number, payload: EducationPayload): Promise<Education> => {
+    const res = await api.post<Education>(`/api/resumes/${resumeId}/education`, payload);
+    return res.data;
+  },
+
+  updateEducation: async (resumeId: number, eduId: number, payload: EducationPayload): Promise<Education> => {
+    const res = await api.put<Education>(`/api/resumes/${resumeId}/education/${eduId}`, payload);
+    return res.data;
+  },
+
+  deleteEducation: async (resumeId: number, eduId: number): Promise<void> => {
+    await api.delete(`/api/resumes/${resumeId}/education/${eduId}`);
+  },
+
+  addProject: async (resumeId: number, payload: ProjectPayload): Promise<Project> => {
+    const res = await api.post<Project>(`/api/resumes/${resumeId}/projects`, payload);
+    return res.data;
+  },
+
+  updateProject: async (resumeId: number, projectId: number, payload: ProjectPayload): Promise<Project> => {
+    const res = await api.put<Project>(`/api/resumes/${resumeId}/projects/${projectId}`, payload);
+    return res.data;
+  },
+
+  deleteProject: async (resumeId: number, projectId: number): Promise<void> => {
+    await api.delete(`/api/resumes/${resumeId}/projects/${projectId}`);
+  },
+
+  addSkill: async (resumeId: number, payload: SkillPayload): Promise<Skill> => {
+    const res = await api.post<Skill>(`/api/resumes/${resumeId}/skills`, payload);
+    return res.data;
+  },
+
+  updateSkill: async (resumeId: number, skillId: number, payload: SkillPayload): Promise<Skill> => {
+    const res = await api.put<Skill>(`/api/resumes/${resumeId}/skills/${skillId}`, payload);
+    return res.data;
+  },
+
+  deleteSkill: async (resumeId: number, skillId: number): Promise<void> => {
+    await api.delete(`/api/resumes/${resumeId}/skills/${skillId}`);
+  },
+
+  addExperience: async (resumeId: number, payload: ExperiencePayload): Promise<Experience> => {
+    const res = await api.post<Experience>(`/api/resumes/${resumeId}/experiences`, payload);
+    return res.data;
+  },
+
+  updateExperience: async (resumeId: number, expId: number, payload: ExperiencePayload): Promise<Experience> => {
+    const res = await api.put<Experience>(`/api/resumes/${resumeId}/experiences/${expId}`, payload);
+    return res.data;
+  },
+
+  deleteExperience: async (resumeId: number, expId: number): Promise<void> => {
+    await api.delete(`/api/resumes/${resumeId}/experiences/${expId}`);
+  },
+
+  getPreview: async (resumeId: number, template?: TemplateId): Promise<PreviewData> => {
+    const res = await api.get<PreviewData>(`/api/resumes/${resumeId}/preview`, {
+      params: template ? { template } : undefined,
+    });
+    return res.data;
+  },
+
+  downloadPdf: async (resumeId: number, template?: TemplateId): Promise<{ blob: Blob; filename: string; pageCount: number }> => {
+    const res = await api.get(`/api/resumes/${resumeId}/pdf`, {
+      params: template ? { template } : undefined,
+      responseType: "blob",
+    });
+    const disposition = (res.headers["content-disposition"] as string) || "";
+    const match = disposition.match(/filename="?([^"]+)"?/);
+    const filename = match ? match[1] : `resume_${resumeId}.pdf`;
+    const pageCount = Number(res.headers["x-resume-page-count"] || "1");
+    return { blob: res.data as Blob, filename, pageCount };
+  },
+
+  listVersions: async (resumeId: number): Promise<ResumeVersion[]> => {
+    const res = await api.get<ResumeVersion[]>(`/api/resumes/${resumeId}/versions`);
+    return res.data;
+  },
+
+  saveVersion: async (resumeId: number, version_label: string): Promise<ResumeVersion> => {
+    const res = await api.post<ResumeVersion>(`/api/resumes/${resumeId}/versions`, { version_label });
+    return res.data;
+  },
+
+  renameVersion: async (resumeId: number, versionId: number, version_label: string): Promise<ResumeVersion> => {
+    const res = await api.patch<ResumeVersion>(`/api/resumes/${resumeId}/versions/${versionId}`, { version_label });
+    return res.data;
+  },
+
+  restoreVersion: async (resumeId: number, versionId: number): Promise<Resume> => {
+    const res = await api.post<Resume>(`/api/resumes/${resumeId}/versions/${versionId}/restore`);
+    return res.data;
+  },
+
+  deleteVersion: async (resumeId: number, versionId: number): Promise<void> => {
+    await api.delete(`/api/resumes/${resumeId}/versions/${versionId}`);
+  },
+
+  // AI endpoints
+  getAiStatus: async (): Promise<AIStatus> => {
+    const res = await api.get<AIStatus>("/api/ai/status");
+    return res.data;
+  },
+
+  generateSummary: async (
+    resume_id: number,
+    target_role: string,
+    tone: "concise" | "academic" | "technical"
+  ): Promise<AIEnvelope<AISummaryOutput>> => {
+    const res = await api.post<AIEnvelope<AISummaryOutput>>("/api/ai/summary", {
+      resume_id,
+      target_role: target_role || null,
+      tone,
+    });
+    return res.data;
+  },
+
+  improveProject: async (payload: {
+    resume_id: number;
+    project_id?: number;
+    title: string;
+    raw_description: string;
+    tools: string;
+    contribution: string;
+  }): Promise<AIEnvelope<AIProjectImproveOutput>> => {
+    const res = await api.post<AIEnvelope<AIProjectImproveOutput>>("/api/ai/project-improve", payload);
+    return res.data;
+  },
+
+  checkGrammar: async (text: string, context = "resume_section"): Promise<AIEnvelope<AIGrammarOutput>> => {
+    const res = await api.post<AIEnvelope<AIGrammarOutput>>("/api/ai/grammar", { text, context });
+    return res.data;
+  },
+
+  organizeSkills: async (resume_id: number): Promise<AIEnvelope<AISkillOrganizeOutput>> => {
+    const res = await api.post<AIEnvelope<AISkillOrganizeOutput>>("/api/ai/skills-organize", { resume_id });
+    return res.data;
+  },
+
+  reviewResume: async (resume_id: number): Promise<AIEnvelope<AIReviewOutput>> => {
+    const res = await api.post<AIEnvelope<AIReviewOutput>>("/api/ai/review", { resume_id });
+    return res.data;
+  },
+};

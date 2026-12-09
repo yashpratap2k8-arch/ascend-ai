@@ -1,0 +1,114 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: #080d1a;
+    color: #f8fafc;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Space Grotesk", "Manrope", "Inter", sans-serif;
+  }
+}
+
+@layer utilities {
+  .ascend-card {
+    background-color: #141f35;
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    box-shadow: 0 12px 36px -18px rgba(2, 6, 23, 0.8);
+  }
+
+  .ascend-input {
+    background-color: #0b1222;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    color: #f8fafc;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .ascend-input::placeholder {
+    color: #64748b;
+  }
+
+  .ascend-input:focus {
+    outline: none;
+    border-color: #6366f1;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18);
+  }
+
+  .ascend-gradient-btn {
+    background: linear-gradient(135deg, #6366f1 0%, #38bdf8 100%);
+    color: #ffffff;
+    box-shadow: 0 8px 24px -8px rgba(99, 102, 241, 0.55);
+    transition: transform 150ms ease, filter 150ms ease, box-shadow 150ms ease;
+  }
+
+  .ascend-gradient-btn:hover {
+    filter: brightness(1.07);
+    transform: translateY(-1px);
+  }
+
+  .ascend-gradient-btn:active {
+    transform: translateY(0);
+  }
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes pulseGlow {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}
+
+.animate-float-slow {
+  animation: floatSlow 6s ease-in-out infinite;
+}
+
+.animate-pulse-glow {
+  animation: pulseGlow 7s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-float-slow,
+  .animate-pulse-glow {
+    animation: none !important;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    width: 210mm !important;
+    min-height: 297mm !important;
+  }
+}

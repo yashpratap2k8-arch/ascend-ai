@@ -1,0 +1,27 @@
+# Render Blueprint for ASCEND AI Backend (Render FREE tier)
+# NOTE: Render FREE tier uses an ephemeral filesystem — SQLite data is temporary
+# and resets whenever the free service spins down, restarts, or redeploys.
+services:
+  - type: web
+    name: ascend-ai-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CORS_ORIGIN_REGEX
+        sync: false
+      - key: DATABASE_URL
+        value: sqlite:///./ai_resume_builder.db
