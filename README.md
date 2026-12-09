@@ -53,11 +53,11 @@ A futuristic, full-stack SaaS platform for building **truthful, evidence-backed,
 6. **`experiences`** *(optional)*: `id`, `resume_id` (FK -> `resumes.id`), `organization`, `role`, `start_date`, `end_date`, `is_current`, `description`
 7. **`resume_versions`**: `id`, `resume_id` (FK -> `resumes.id`), `owner_id`, `version_label`, `snapshot_json`, `created_at`, `updated_at`
 
-### Ownership Permissions (`backend/app/security.py`)
-
-- The backend **never trusts an `owner_id` supplied in a client request body or query string**.
-- On startup, the client initializes an isolated workspace session via `POST /api/auth/session` and receives an **HMAC-SHA256 signed token** (`SESSION_SECRET`).
-- Every protected endpoint extracts `owner_id` exclusively by verifying that token signature (`get_current_owner_id`) and enforces `resume.owner_id == owner_id`, returning `403 Forbidden` if another workspace attempts access.
+- **Ownership Permissions (`backend/app/security.py` & `backend/app/services/auth_service.py`)**:
+  - The backend **never trusts an `owner_id` supplied in a client request body or query string**.
+  - Supports **Email/Password accounts** (`POST /api/auth/register`, `POST /api/auth/login`), **Google OAuth 2.0 Sign-In** (`GET /api/auth/google/url`, `POST /api/auth/google/callback`), and **isolated guest workspaces** (`POST /api/auth/session`).
+  - All authenticated flows issue the same **HMAC-SHA256 signed token** (`SESSION_SECRET`) bound to an isolated `owner_id` (`acct_<hex>` for accounts, `demo_<hex>`/`user_<hex>` for workspaces).
+  - Every protected endpoint extracts `owner_id` exclusively from the verified token signature (`get_current_owner_id`) and enforces `resume.owner_id == owner_id`, returning `403 Forbidden` if another user or workspace attempts access.
 
 ---
 
@@ -117,6 +117,32 @@ Click **Load B.Tech Sample** in the Dashboard (or call `POST /api/resumes/seed-s
 2. Add `GEMINI_API_KEY=your_actual_key` to `backend/.env`.
 3. Restart the backend server; `GET /api/ai/status` will report `"mode": "gemini"` with `"gemini_configured": true`.
 
+### 6. Google Sign-In (OAuth 2.0) Setup
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
+2. Go to **Google Auth Platform → Branding / OAuth consent screen**:
+   - User Type: **External**.
+   - App name: `ASCEND AI`.
+   - Scopes: `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile`.
+   - While in **Testing** mode, add your Gmail address(es) under **Audience → Test users**.
+3. Go to **Clients → Create Client → Web application**:
+   - **Authorized JavaScript origins**:
+     - `http://localhost:5173`
+     - `https://ascend-ai-yash.vercel.app`
+   - **Authorized redirect URIs** (exact matches):
+     - `http://localhost:5173/auth/google/callback`
+     - `http://127.0.0.1:5173/auth/google/callback`
+     - `https://ascend-ai-yash.vercel.app/auth/google/callback`
+4. Copy the generated **Client ID** and **Client Secret** into `backend/.env` (locally) and Render Environment Variables (production):
+
+```env
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+GOOGLE_REDIRECT_URI=http://localhost:5173/auth/google/callback
+```
+
+> **Security Note:** Never expose `GOOGLE_CLIENT_SECRET` in `frontend/.env`, client JavaScript, or GitHub. The FastAPI backend performs code-for-token exchange with `GOOGLE_CLIENT_SECRET`, verifies the OIDC `id_token` cryptographically via `google-auth`, validates HMAC-signed OAuth `state` + PKCE `code_verifier`, and rejects unverified emails.
+
 ---
 
 ## REST API Overview
@@ -125,6 +151,12 @@ Click **Load B.Tech Sample** in the Dashboard (or call `POST /api/resumes/seed-s
 | --- | --- |
 | `GET /api/health` | Health and Gemini configuration status |
 | `POST /api/auth/session` | Issue signed HMAC workspace token |
+| `POST /api/auth/register` | Register email/password account (`409` on duplicate email) |
+| `POST /api/auth/login` | Sign in with email/password |
+| `GET /api/auth/google/status` | Check whether Google OAuth 2.0 is configured |
+| `GET /api/auth/google/url` | Generate Google OAuth 2.0 PKCE + HMAC-state URL |
+| `POST /api/auth/google/callback` | Exchange OAuth code, verify Google ID token, link/create user & issue session token |
+| `GET /api/auth/me` | Return verified `owner_id` and authenticated user profile |
 | `GET /api/resumes` | List resumes owned by current session |
 | `POST /api/resumes` | Create a new resume |
 | `POST /api/resumes/seed-sample` | Seed sample B.Tech CSE demo resume |
@@ -176,7 +208,10 @@ See [docs/TEST_REPORT.md](docs/TEST_REPORT.md) for the recorded results of Tests
    - `GEMINI_API_KEY` (secret)
    - `GEMINI_MODEL=gemini-3.5-flash-lite`
    - `SESSION_SECRET` (long random string)
-   - `CORS_ORIGINS=https://your-vercel-app.vercel.app`
+   - `CORS_ORIGINS=https://ascend-ai-yash.vercel.app`
+   - `GOOGLE_CLIENT_ID` (from Google Cloud Console)
+   - `GOOGLE_CLIENT_SECRET` (secret, backend only)
+   - `GOOGLE_REDIRECT_URI=https://ascend-ai-yash.vercel.app/auth/google/callback`
 
 ### Frontend on Vercel
 

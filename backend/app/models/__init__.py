@@ -7,6 +7,7 @@ from app.models.resume import (
     ResumeVersion,
     Skill,
 )
+from app.models.user import User
 
 __all__ = [
     "Resume",
@@ -16,4 +17,5 @@ __all__ = [
     "Skill",
     "Experience",
     "ResumeVersion",
+    "User",
 ]

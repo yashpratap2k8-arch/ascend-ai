@@ -14,6 +14,8 @@ import {
   ShieldCheck,
   Plus,
   ChevronRight,
+  LogIn,
+  LogOut,
 } from "lucide-react";
 import { useResume } from "../context/ResumeContext";
 import { BrandLogo } from "./BrandLogo";
@@ -30,7 +32,7 @@ const NAV_ITEMS = [
 
 export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { activeResume, resumes, selectResume, createNewResume, aiStatus, ownerId } = useResume();
+  const { activeResume, resumes, selectResume, createNewResume, aiStatus, ownerId, user, logout } = useResume();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -185,12 +187,55 @@ export function AppShell() {
                   : "Deterministic truthful mode active until GEMINI_API_KEY is set."}
               </p>
             </div>
-            <div className="flex items-center gap-2 text-[11px] text-slate-400 px-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span className="truncate" title={ownerId || ""}>
-                Workspace: {ownerId ? ownerId.slice(0, 14) : "Initializing..."}
-              </span>
-            </div>
+            {user ? (
+              <div className="rounded-xl border border-slate-700/70 bg-[#141F35] p-3 space-y-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {user.avatar_url ? (
+                    <img
+                      src={user.avatar_url}
+                      alt={user.full_name || user.email}
+                      className="w-7 h-7 rounded-full object-cover border border-indigo-400/40 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-7 h-7 rounded-full bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-xs font-bold text-sky-300 shrink-0">
+                      {(user.full_name || user.email).slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[#F8FAFC] truncate">
+                      {user.full_name || user.email}
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">{user.email}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void logout();
+                    navigate("/login");
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-[#080D1A]/70 hover:border-rose-400/40 hover:text-rose-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" /> Sign Out
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-[11px] text-slate-400 px-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="truncate" title={ownerId || ""}>
+                    Workspace: {ownerId ? ownerId.slice(0, 14) : "Initializing..."}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate("/login")}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/10 hover:bg-indigo-500/20 px-3 py-2 text-xs font-semibold text-sky-300 transition-colors"
+                >
+                  <LogIn className="w-3.5 h-3.5" /> Sign In / Google
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </aside>

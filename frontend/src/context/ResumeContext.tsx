@@ -1,12 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { ensureSession, extractApiError, getStoredOwnerId } from "../api/client";
+import { authApi, clearGoogleOAuthTransientState } from "../api/authApi";
+import { clearSession, ensureSession, extractApiError, getStoredOwnerId, setStoredSession } from "../api/client";
 import { resumeApi } from "../api/resumeApi";
-import type { AIStatus, Resume, ResumeListItem } from "../types/resume";
+import type { AIStatus, AuthTokenResponse, AuthUser, Resume, ResumeListItem } from "../types/resume";
 import { runBootstrapFlow } from "./resumeBootstrap";
 import { useToast } from "./ToastContext";
 
 interface ResumeContextValue {
   ownerId: string | null;
+  user: AuthUser | null;
   resumes: ResumeListItem[];
   activeResume: Resume | null;
   aiStatus: AIStatus | null;
@@ -17,6 +19,8 @@ interface ResumeContextValue {
   loadSampleResume: () => Promise<Resume | null>;
   refreshActiveResume: () => Promise<void>;
   switchWorkspace: (workspaceKey: string) => Promise<void>;
+  completeAuthSession: (auth: AuthTokenResponse) => Promise<void>;
+  logout: () => Promise<void>;
 }
 
 const ACTIVE_RESUME_KEY = "arb_active_resume_id";
@@ -25,6 +29,7 @@ const ResumeContext = createContext<ResumeContextValue | undefined>(undefined);
 export function ResumeProvider({ children }: { children: React.ReactNode }) {
   const { showToast } = useToast();
   const [ownerId, setOwnerId] = useState<string | null>(getStoredOwnerId());
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [resumes, setResumes] = useState<ResumeListItem[]>([]);
   const [activeResume, setActiveResume] = useState<Resume | null>(null);
   const [aiStatus, setAiStatus] = useState<AIStatus | null>(null);
@@ -108,6 +113,7 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
         ensureSession: () => ensureSession(),
         listResumes: () => resumeApi.listResumes(),
         getAiStatus: () => resumeApi.getAiStatus(),
+        getMe: () => authApi.getMe(),
         getResume: (id) => resumeApi.getResume(id),
         getSavedResumeId: () => {
           const raw = localStorage.getItem(ACTIVE_RESUME_KEY);
@@ -116,6 +122,7 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
           return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
         },
         setOwnerId,
+        setUser,
         setResumes,
         setAiStatus,
         setActiveResume,
@@ -130,6 +137,7 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
       const switchId = ++bootstrapIdRef.current;
       ++mutationVersionRef.current;
       localStorage.removeItem(ACTIVE_RESUME_KEY);
+      setUser(null);
       setActiveResume(null);
       setResumes([]);
       const session = await ensureSession(workspaceKey);
@@ -141,6 +149,35 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
     [bootstrap, showToast]
   );
 
+  const completeAuthSession = useCallback(
+    async (auth: AuthTokenResponse) => {
+      ++bootstrapIdRef.current;
+      ++mutationVersionRef.current;
+      localStorage.removeItem(ACTIVE_RESUME_KEY);
+      setStoredSession(auth.token, auth.owner_id);
+      setOwnerId(auth.owner_id);
+      setUser(auth.user);
+      setActiveResume(null);
+      setResumes([]);
+      await bootstrap();
+    },
+    [bootstrap]
+  );
+
+  const logout = useCallback(async () => {
+    ++bootstrapIdRef.current;
+    ++mutationVersionRef.current;
+    clearSession();
+    clearGoogleOAuthTransientState();
+    localStorage.removeItem(ACTIVE_RESUME_KEY);
+    setOwnerId(null);
+    setUser(null);
+    setActiveResume(null);
+    setResumes([]);
+    await bootstrap();
+    showToast("Signed out safely. Started an isolated guest workspace.", "info");
+  }, [bootstrap, showToast]);
+
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
@@ -149,6 +186,7 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
     <ResumeContext.Provider
       value={{
         ownerId,
+        user,
         resumes,
         activeResume,
         aiStatus,
@@ -159,6 +197,8 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
         loadSampleResume,
         refreshActiveResume,
         switchWorkspace,
+        completeAuthSession,
+        logout,
       }}
     >
       {children}

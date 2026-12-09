@@ -204,3 +204,41 @@ export interface AIReviewOutput {
   quality_suggestions: string[];
   action_verb_upgrades: string[];
 }
+
+export interface AuthUser {
+  id: number;
+  owner_id: string;
+  email: string;
+  full_name: string;
+  avatar_url: string;
+  email_verified: boolean;
+  auth_provider: string;
+}
+
+export interface AuthTokenResponse {
+  owner_id: string;
+  token: string;
+  mode: string;
+  linked_existing_account: boolean;
+  user: AuthUser;
+}
+
+export interface AuthMeResponse {
+  owner_id: string;
+  authenticated: boolean;
+  is_authenticated_account: boolean;
+  token_present: boolean;
+  user: AuthUser | null;
+}
+
+export interface GoogleAuthStatusResponse {
+  google_enabled: boolean;
+  redirect_uri_hint: string | null;
+}
+
+export interface GoogleAuthUrlResponse {
+  authorization_url: string;
+  state: string;
+  code_verifier: string;
+  redirect_uri: string;
+}

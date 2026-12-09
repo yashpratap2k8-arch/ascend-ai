@@ -1,4 +1,4 @@
-import type { AIStatus, Resume, ResumeListItem } from "../types/resume";
+import type { AIStatus, AuthUser, Resume, ResumeListItem } from "../types/resume";
 
 export interface BootstrapGuards {
   bootstrapIdRef: { current: number };
@@ -9,9 +9,11 @@ export interface BootstrapDeps {
   ensureSession: () => Promise<{ token: string; owner_id: string }>;
   listResumes: () => Promise<ResumeListItem[]>;
   getAiStatus: () => Promise<AIStatus>;
+  getMe?: () => Promise<{ user: AuthUser | null }>;
   getResume: (id: number) => Promise<Resume>;
   getSavedResumeId: () => number | null;
   setOwnerId: (ownerId: string | null) => void;
+  setUser?: (user: AuthUser | null) => void;
   setResumes: (list: ResumeListItem[]) => void;
   setAiStatus: (status: AIStatus) => void;
   setActiveResume: (resume: Resume | null) => void;
@@ -33,9 +35,16 @@ export async function runBootstrapFlow(guards: BootstrapGuards, deps: BootstrapD
     if (currentBootstrapId !== guards.bootstrapIdRef.current) return;
     deps.setOwnerId(session.owner_id);
 
-    const [list, status] = await Promise.all([deps.listResumes(), deps.getAiStatus()]);
+    const [list, status, me] = await Promise.all([
+      deps.listResumes(),
+      deps.getAiStatus(),
+      deps.getMe ? deps.getMe().catch(() => ({ user: null })) : Promise.resolve({ user: null }),
+    ]);
     if (currentBootstrapId !== guards.bootstrapIdRef.current) return;
     deps.setAiStatus(status);
+    if (deps.setUser) {
+      deps.setUser(me.user ?? null);
+    }
 
     // Preserve any resume created, sampled, or selected while bootstrap was in flight.
     if (guards.mutationVersionRef.current !== startMutationVersion) return;

@@ -87,10 +87,16 @@ export function LandingPage() {
               Features
             </button>
             <button
-              onClick={() => navigate("/dashboard")}
-              className="hidden sm:inline-flex text-sm font-medium text-slate-300 hover:text-white px-3 py-2 transition-colors"
+              onClick={() => navigate("/login")}
+              className="inline-flex text-xs sm:text-sm font-medium text-slate-300 hover:text-white px-2.5 py-2 transition-colors"
             >
-              Dashboard
+              Sign In
+            </button>
+            <button
+              onClick={() => navigate("/signup")}
+              className="hidden sm:inline-flex text-sm font-semibold text-sky-300 hover:text-sky-200 px-3 py-2 transition-colors"
+            >
+              Sign Up
             </button>
             <button
               onClick={() => navigate("/dashboard")}

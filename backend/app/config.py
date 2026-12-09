@@ -56,9 +56,35 @@ class Settings:
         self.ai_rate_limit_max_requests: int = int(os.getenv("AI_RATE_LIMIT_MAX_REQUESTS", "20"))
         self.ai_rate_limit_window_seconds: int = int(os.getenv("AI_RATE_LIMIT_WINDOW_SECONDS", "60"))
 
+        raw_g_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+        self.google_client_id: str = (
+            "" if raw_g_id in {"", "your_google_client_id_here", "REPLACE_ME"} else raw_g_id
+        )
+        raw_g_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+        self.google_client_secret: str = (
+            "" if raw_g_secret in {"", "your_google_client_secret_here", "REPLACE_ME"} else raw_g_secret
+        )
+        self.google_redirect_uri: str = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+
+        raw_extra_redirects = os.getenv("GOOGLE_ALLOWED_REDIRECT_URIS", "")
+        allowed_redirects = [
+            u.strip().rstrip("/")
+            for u in raw_extra_redirects.split(",")
+            if u.strip()
+        ]
+        if self.google_redirect_uri:
+            allowed_redirects.append(self.google_redirect_uri.rstrip("/"))
+        for origin in self.cors_origins:
+            allowed_redirects.append(f"{origin.rstrip('/')}/auth/google/callback")
+        self.google_allowed_redirect_uris: List[str] = list(dict.fromkeys(allowed_redirects))
+
     @property
     def is_gemini_configured(self) -> bool:
         return bool(self.gemini_api_key)
+
+    @property
+    def is_google_oauth_configured(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
 
 
 @lru_cache

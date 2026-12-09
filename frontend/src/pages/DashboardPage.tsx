@@ -16,7 +16,7 @@ import {
 import { useResume } from "../context/ResumeContext";
 
 export function DashboardPage() {
-  const { resumes, activeResume, selectResume, createNewResume, loadSampleResume, loading, aiStatus } =
+  const { resumes, activeResume, user, selectResume, createNewResume, loadSampleResume, loading, aiStatus } =
     useResume();
   const [newLabel, setNewLabel] = useState("");
   const [creating, setCreating] = useState(false);
@@ -48,7 +48,9 @@ export function DashboardPage() {
 
   const completionPct = activeResume?.completion.percentage ?? 0;
   const studentFirstName =
-    activeResume?.personal_details?.full_name?.trim().split(" ")[0] || "Builder";
+    activeResume?.personal_details?.full_name?.trim().split(" ")[0] ||
+    user?.full_name?.trim().split(" ")[0] ||
+    "Builder";
 
   const improvementTips: string[] = [];
   if (!activeResume) {

@@ -55,6 +55,7 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, clas
 def init_db() -> None:
     """Create all relational database tables if they do not exist."""
     from app.models import resume as _models  # noqa: F401
+    from app.models import user as _user_models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
 

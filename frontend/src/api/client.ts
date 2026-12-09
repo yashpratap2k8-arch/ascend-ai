@@ -23,9 +23,28 @@ export function getStoredOwnerId(): string | null {
   return localStorage.getItem(OWNER_STORAGE_KEY);
 }
 
+export function setStoredSession(token: string, ownerId: string): void {
+  localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  localStorage.setItem(OWNER_STORAGE_KEY, ownerId);
+}
+
 export function clearSession(): void {
   localStorage.removeItem(TOKEN_STORAGE_KEY);
   localStorage.removeItem(OWNER_STORAGE_KEY);
+}
+
+const PUBLIC_AUTH_PATHS = [
+  "/api/auth/session",
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/google/status",
+  "/api/auth/google/url",
+  "/api/auth/google/callback",
+];
+
+function isPublicAuthRequest(url?: string): boolean {
+  if (!url) return false;
+  return PUBLIC_AUTH_PATHS.some((p) => url.includes(p));
 }
 
 let inFlightSessionPromise: Promise<{ token: string; owner_id: string }> | null = null;
@@ -63,7 +82,7 @@ export async function ensureSession(workspaceKey?: string): Promise<{ token: str
 }
 
 api.interceptors.request.use(async (config) => {
-  if (config.url?.includes("/api/auth/session")) {
+  if (isPublicAuthRequest(config.url)) {
     return config;
   }
   let token = getStoredToken();
@@ -79,7 +98,7 @@ api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
     const original = error.config as (typeof error.config & { _retry?: boolean }) | undefined;
-    if (error.response?.status === 401 && original && !original._retry && !original.url?.includes("/api/auth/session")) {
+    if (error.response?.status === 401 && original && !original._retry && !isPublicAuthRequest(original.url)) {
       original._retry = true;
       clearSession();
       const session = await ensureSession();
