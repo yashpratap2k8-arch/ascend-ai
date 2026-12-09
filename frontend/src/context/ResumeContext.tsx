@@ -1,7 +1,8 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ensureSession, extractApiError, getStoredOwnerId } from "../api/client";
 import { resumeApi } from "../api/resumeApi";
 import type { AIStatus, Resume, ResumeListItem } from "../types/resume";
+import { runBootstrapFlow } from "./resumeBootstrap";
 import { useToast } from "./ToastContext";
 
 interface ResumeContextValue {
@@ -28,11 +29,17 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
   const [activeResume, setActiveResume] = useState<Resume | null>(null);
   const [aiStatus, setAiStatus] = useState<AIStatus | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const bootstrapIdRef = useRef<number>(0);
+  const mutationVersionRef = useRef<number>(0);
 
   const selectResume = useCallback(
     async (id: number): Promise<Resume | null> => {
+      const requestEpoch = ++mutationVersionRef.current;
       try {
         const full = await resumeApi.getResume(id);
+        if (requestEpoch !== mutationVersionRef.current) {
+          return full;
+        }
         setActiveResume(full);
         localStorage.setItem(ACTIVE_RESUME_KEY, String(full.id));
         return full;
@@ -65,6 +72,7 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
     async (label = "My Technical Resume"): Promise<Resume | null> => {
       try {
         const created = await resumeApi.createResume({ label, template_id: "classic" });
+        ++mutationVersionRef.current;
         setActiveResume(created);
         localStorage.setItem(ACTIVE_RESUME_KEY, String(created.id));
         await refreshResumes();
@@ -81,6 +89,7 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
   const loadSampleResume = useCallback(async (): Promise<Resume | null> => {
     try {
       const sample = await resumeApi.seedSampleResume();
+      ++mutationVersionRef.current;
       setActiveResume(sample);
       localStorage.setItem(ACTIVE_RESUME_KEY, String(sample.id));
       await refreshResumes();
@@ -93,33 +102,38 @@ export function ResumeProvider({ children }: { children: React.ReactNode }) {
   }, [refreshResumes, showToast]);
 
   const bootstrap = useCallback(async () => {
-    setLoading(true);
-    try {
-      const session = await ensureSession();
-      setOwnerId(session.owner_id);
-      const [list, status] = await Promise.all([resumeApi.listResumes(), resumeApi.getAiStatus()]);
-      setResumes(list);
-      setAiStatus(status);
-
-      const savedId = Number(localStorage.getItem(ACTIVE_RESUME_KEY));
-      const targetId = list.some((r) => r.id === savedId) ? savedId : list[0]?.id;
-      if (targetId) {
-        const full = await resumeApi.getResume(targetId);
-        setActiveResume(full);
-      } else {
-        setActiveResume(null);
+    await runBootstrapFlow(
+      { bootstrapIdRef, mutationVersionRef },
+      {
+        ensureSession: () => ensureSession(),
+        listResumes: () => resumeApi.listResumes(),
+        getAiStatus: () => resumeApi.getAiStatus(),
+        getResume: (id) => resumeApi.getResume(id),
+        getSavedResumeId: () => {
+          const raw = localStorage.getItem(ACTIVE_RESUME_KEY);
+          if (!raw) return null;
+          const parsed = Number(raw);
+          return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+        },
+        setOwnerId,
+        setResumes,
+        setAiStatus,
+        setActiveResume,
+        setLoading,
+        onError: (err) => showToast(extractApiError(err, "Unable to connect to backend API."), "error"),
       }
-    } catch (err) {
-      showToast(extractApiError(err, "Unable to connect to backend API."), "error");
-    } finally {
-      setLoading(false);
-    }
+    );
   }, [showToast]);
 
   const switchWorkspace = useCallback(
     async (workspaceKey: string) => {
+      const switchId = ++bootstrapIdRef.current;
+      ++mutationVersionRef.current;
       localStorage.removeItem(ACTIVE_RESUME_KEY);
+      setActiveResume(null);
+      setResumes([]);
       const session = await ensureSession(workspaceKey);
+      if (switchId !== bootstrapIdRef.current) return;
       setOwnerId(session.owner_id);
       await bootstrap();
       showToast("Switched isolated workspace session.", "info");
