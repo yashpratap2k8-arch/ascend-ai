@@ -180,8 +180,10 @@ def _call_gemini_structured(prompt: str, output_schema: Type[T]) -> Tuple[Option
                 else f"Gemini API request failed ({err_name}). Please retry."
             )
             last_code = status.HTTP_504_GATEWAY_TIMEOUT if is_timeout else status.HTTP_502_BAD_GATEWAY
-            # Safe 1-time retry on transient connection/timeout error
-            if attempt == 0 and ("Connect" in err_name or "Timeout" in err_name or "Unavailable" in err_name):
+            # Safe 1-time retry on transient connection, timeout, or upstream ServerError
+            if attempt == 0 and any(
+                token in err_name for token in ("Connect", "Timeout", "Unavailable", "ServerError")
+            ):
                 time.sleep(0.8)
                 continue
             break

@@ -381,3 +381,105 @@ def test_async_ai_summary_job_and_ownership_isolation(client: TestClient) -> Non
     assert final_data is not None
     assert final_data["result"]["result"]["generated_summary"]
 
+
+def test_gemini_model_default_and_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify default Gemini model is gemini-3.5-flash-lite and GEMINI_MODEL env override works."""
+    from app import config
+
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_TIMEOUT_SECONDS", raising=False)
+    config.get_settings.cache_clear()
+    s_default = config.get_settings()
+    assert s_default.gemini_model == "gemini-3.5-flash-lite"
+    assert s_default.gemini_timeout_seconds == 120
+
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "5")
+    config.get_settings.cache_clear()
+    s_override = config.get_settings()
+    assert s_override.gemini_model == "gemini-3.8-flash"
+    assert s_override.gemini_timeout_seconds == 10  # clamped >= 10s
+    config.get_settings.cache_clear()
+
+
+def test_gemini_transient_server_error_retries_and_succeeds(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify _call_gemini_structured retries once on transient ServerError and does not fall back to demo."""
+    from types import SimpleNamespace
+    from google import genai
+    from app import config
+    from app.schemas.ai import AISummaryOutput
+
+    monkeypatch.setenv("GEMINI_API_KEY", "unit-test-placeholder-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    config.get_settings.cache_clear()
+
+    attempts = {"count": 0}
+
+    class ServerError(Exception):
+        pass
+
+    class _FakeModels:
+        def generate_content(self, **_kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise ServerError("504 DEADLINE_EXCEEDED")
+            return SimpleNamespace(
+                parsed=AISummaryOutput(
+                    generated_summary="Verified B.Tech student summary.",
+                    verified_facts_used=["B.Tech CSE"],
+                    missing_information_questions=[],
+                    action_verb_suggestions=["Built"],
+                )
+            )
+
+    monkeypatch.setattr(genai, "Client", lambda **_kw: SimpleNamespace(models=_FakeModels()))
+
+    headers = _auth_headers(client, "retry-user")
+    rid = client.post("/api/resumes/seed-sample", headers=headers).json()["id"]
+
+    resp = client.post(
+        "/api/ai/summary",
+        headers=headers,
+        json={"resume_id": rid, "target_role": "Backend Intern", "tone": "concise"},
+    )
+    config.get_settings.cache_clear()
+    assert resp.status_code == 200
+    body = resp.json()
+    assert attempts["count"] == 2
+    assert body["mode"] == "gemini"
+    assert body["is_demo_mode"] is False
+    assert body["model_used"] == "gemini-3.5-flash-lite"
+
+
+def test_gemini_configured_failure_does_not_fallback_to_demo_mode(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify configured Gemini timeout/error returns 504/502 instead of silently falling back to demo mode."""
+    from types import SimpleNamespace
+    from google import genai
+    from app import config
+
+    monkeypatch.setenv("GEMINI_API_KEY", "unit-test-placeholder-key")
+    config.get_settings.cache_clear()
+
+    class _TimeoutModels:
+        def generate_content(self, **_kwargs):
+            raise TimeoutError("Read timed out")
+
+    monkeypatch.setattr(genai, "Client", lambda **_kw: SimpleNamespace(models=_TimeoutModels()))
+
+    headers = _auth_headers(client, "timeout-user")
+    rid = client.post("/api/resumes/seed-sample", headers=headers).json()["id"]
+
+    resp = client.post(
+        "/api/ai/summary",
+        headers=headers,
+        json={"resume_id": rid, "target_role": "Backend Intern", "tone": "concise"},
+    )
+    config.get_settings.cache_clear()
+    assert resp.status_code == 504
+    assert "timed out" in resp.json()["detail"].lower()
+
+

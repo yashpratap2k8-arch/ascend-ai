@@ -75,6 +75,10 @@ export function AIAssistantPage() {
   const [lastError, setLastError] = useState<string | null>(null);
 
   useEffect(() => {
+    void resumeApi.warmBackend();
+  }, []);
+
+  useEffect(() => {
     if (!summaryLoading) {
       setSummaryElapsedSec(0);
       return;

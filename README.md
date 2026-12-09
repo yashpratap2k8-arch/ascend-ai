@@ -16,7 +16,7 @@ A futuristic, full-stack SaaS platform for building **truthful, evidence-backed,
   - **Education date invariant**: `end_year` can never be earlier than `start_year` (enforced by React form validation, Pydantic `@model_validator`, and SQLite `CHECK` constraint).
   - **Evidence-backed skills**: Skills cannot be saved without concrete supporting evidence.
 - **Google Gemini AI Assistant (`google-genai` SDK)**:
-  - Structured JSON output (`response_mime_type="application/json"`, `response_schema=...`) using `gemini-3.8-flash`.
+  - Structured JSON output (`response_mime_type="application/json"`, `response_schema=...`) using `gemini-3.5-flash-lite`.
   - Summary generation strictly from user-entered facts, project bullet refinement, grammar correction, action verb suggestions, evidence-based skill grouping, missing-info questioning, and cross-section consistency auditing.
   - **Transparent DEMO MODE**: When `GEMINI_API_KEY` is unavailable, the backend runs a clearly labelled deterministic `DEMO MODE` without pretending real AI ran.
   - Sliding-window rate limiting on `/api/ai/*` endpoints.
@@ -36,7 +36,7 @@ A futuristic, full-stack SaaS platform for building **truthful, evidence-backed,
 | **Frontend** | React 18, Vite, TypeScript, Tailwind CSS, React Router v6, Axios, Lucide React |
 | **Backend** | Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.x, ReportLab, PyPDF, `python-dotenv` |
 | **Database** | SQLite (with foreign keys & check constraints enabled) |
-| **AI Integration** | Official `google-genai` Python SDK (`gemini-3.8-flash`) |
+| **AI Integration** | Official `google-genai` Python SDK (`gemini-3.5-flash-lite`) |
 | **Testing** | Pytest + FastAPI `TestClient` + HTTPX |
 
 ---
@@ -69,7 +69,7 @@ Copy `.env.example` to `.env` (or `backend/.env`):
 
 ```env
 GEMINI_API_KEY=your_api_key_here
-GEMINI_MODEL=gemini-3.8-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 DATABASE_URL=sqlite:///./ai_resume_builder.db
 SESSION_SECRET=change-me-to-a-long-random-secret-in-production
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
@@ -174,7 +174,7 @@ See [docs/TEST_REPORT.md](docs/TEST_REPORT.md) for the recorded results of Tests
    - For **persistent SQLite** on Render, upgrade to a paid instance with a Persistent Disk mounted at `/var/data` (`DATABASE_URL=sqlite:////var/data/ai_resume_builder.db`), or connect a managed PostgreSQL database.
 4. Configure Render environment variables:
    - `GEMINI_API_KEY` (secret)
-   - `GEMINI_MODEL=gemini-3.8-flash`
+   - `GEMINI_MODEL=gemini-3.5-flash-lite`
    - `SESSION_SECRET` (long random string)
    - `CORS_ORIGINS=https://your-vercel-app.vercel.app`
 

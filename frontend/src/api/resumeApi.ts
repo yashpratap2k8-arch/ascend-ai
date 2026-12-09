@@ -38,6 +38,22 @@ interface AISummaryJobStatus {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const COLD_START_TIMEOUT_MS = 65000;
+let inFlightWarmPromise: Promise<void> | null = null;
+let lastWarmAt = 0;
+
+function isTransientWakeupError(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) return false;
+  const statusCode = err.response?.status;
+  return (
+    err.code === "ERR_NETWORK" ||
+    err.code === "ECONNABORTED" ||
+    err.message.toLowerCase().includes("timeout") ||
+    statusCode === 502 ||
+    statusCode === 503
+  );
+}
+
 export const resumeApi = {
   listResumes: async (): Promise<ResumeListItem[]> => {
     const res = await api.get<ResumeListItem[]>("/api/resumes");
@@ -186,6 +202,25 @@ export const resumeApi = {
   },
 
   // AI endpoints
+  warmBackend: async (): Promise<void> => {
+    const now = Date.now();
+    if (now - lastWarmAt < 30000) return;
+    if (inFlightWarmPromise) return inFlightWarmPromise;
+
+    inFlightWarmPromise = api
+      .get("/api/health", { timeout: COLD_START_TIMEOUT_MS })
+      .then(() => {
+        lastWarmAt = Date.now();
+      })
+      .catch(() => {
+        // Silent background pre-warm; never block or show error toast
+      })
+      .finally(() => {
+        inFlightWarmPromise = null;
+      });
+    return inFlightWarmPromise;
+  },
+
   getAiStatus: async (): Promise<AIStatus> => {
     const res = await api.get<AIStatus>("/api/ai/status");
     return res.data;
@@ -203,18 +238,24 @@ export const resumeApi = {
     };
 
     try {
-      // Async job avoids reverse-proxy 100s timeouts on slow Gemini reasoning calls
-      let startRes;
-      try {
-        startRes = await api.post<AISummaryJobCreated>("/api/ai/jobs/summary", body, { timeout: 30000 });
-      } catch (startErr) {
-        if (axios.isAxiosError(startErr) && (startErr.code === "ERR_NETWORK" || startErr.response?.status === 502 || startErr.response?.status === 503)) {
-          // One safe retry in case Render free instance was waking up
-          await sleep(1500);
-          startRes = await api.post<AISummaryJobCreated>("/api/ai/jobs/summary", body, { timeout: 30000 });
-        } else {
+      // Async job avoids reverse-proxy 100s timeouts on slow AI calls; up to 2 safe wake-up retries for Render Free
+      let startRes: { data: AISummaryJobCreated } | undefined;
+      for (let attempt = 0; attempt <= 2; attempt += 1) {
+        try {
+          startRes = await api.post<AISummaryJobCreated>("/api/ai/jobs/summary", body, {
+            timeout: COLD_START_TIMEOUT_MS,
+          });
+          break;
+        } catch (startErr) {
+          if (attempt < 2 && isTransientWakeupError(startErr)) {
+            await sleep(2000);
+            continue;
+          }
           throw startErr;
         }
+      }
+      if (!startRes) {
+        throw new Error("Could not start summary generation. Please click Retry.");
       }
 
       const jobId = startRes.data.job_id;
@@ -224,7 +265,7 @@ export const resumeApi = {
       while (Date.now() < deadline) {
         await sleep(2000);
         try {
-          const poll = await api.get<AISummaryJobStatus>(`/api/ai/jobs/${jobId}`, { timeout: 20000 });
+          const poll = await api.get<AISummaryJobStatus>(`/api/ai/jobs/${jobId}`, { timeout: 25000 });
           transientErrors = 0;
           if (poll.data.status === "completed" && poll.data.result) {
             return poll.data.result;
@@ -233,7 +274,7 @@ export const resumeApi = {
             throw new Error(poll.data.error || "Gemini summary generation failed. Please retry.");
           }
         } catch (pollErr) {
-          if (axios.isAxiosError(pollErr) && (!pollErr.response || pollErr.response.status >= 500) && transientErrors < 2) {
+          if ((isTransientWakeupError(pollErr) || (axios.isAxiosError(pollErr) && (pollErr.response?.status ?? 0) >= 500)) && transientErrors < 2) {
             transientErrors += 1;
             continue;
           }

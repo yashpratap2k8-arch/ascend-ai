@@ -12,7 +12,7 @@ export const api = axios.create({
   headers: {
     "Content-Type": "application/json",
   },
-  timeout: 45000,
+  timeout: 65000,
 });
 
 export function getStoredToken(): string | null {
