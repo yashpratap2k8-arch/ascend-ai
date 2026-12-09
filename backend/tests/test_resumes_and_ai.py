@@ -343,3 +343,41 @@ def test_ownership_isolation_and_pdf_export(client: TestClient) -> None:
     assert pdf_resp.headers["content-type"] == "application/pdf"
     reader = PdfReader(io.BytesIO(pdf_resp.content))
     assert len(reader.pages) == 1
+
+
+def test_async_ai_summary_job_and_ownership_isolation(client: TestClient) -> None:
+    """Verify async summary job completes with structured output and enforces owner isolation."""
+    import time
+
+    headers_a = _auth_headers(client, "job-owner-a")
+    headers_b = _auth_headers(client, "job-owner-b")
+
+    resume_id = client.post("/api/resumes/seed-sample", headers=headers_a).json()["id"]
+
+    start_resp = client.post(
+        "/api/ai/jobs/summary",
+        headers=headers_a,
+        json={"resume_id": resume_id, "target_role": "Software Intern", "tone": "concise"},
+    )
+    assert start_resp.status_code == 202
+    job_id = start_resp.json()["job_id"]
+
+    # Owner B must be forbidden from polling Owner A's AI job
+    forbidden_poll = client.get(f"/api/ai/jobs/{job_id}", headers=headers_b)
+    assert forbidden_poll.status_code == 403
+
+    # Owner A polls until completed
+    final_data = None
+    for _ in range(25):
+        poll = client.get(f"/api/ai/jobs/{job_id}", headers=headers_a)
+        assert poll.status_code == 200
+        body = poll.json()
+        if body["status"] == "completed":
+            final_data = body
+            break
+        assert body["status"] == "pending"
+        time.sleep(0.1)
+
+    assert final_data is not None
+    assert final_data["result"]["result"]["generated_summary"]
+

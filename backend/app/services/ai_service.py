@@ -5,8 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
+import secrets
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Literal, Optional, Tuple, Type, TypeVar
 
+from fastapi import HTTPException, status
 from pydantic import BaseModel, ValidationError
 
 from app.config import get_settings
@@ -114,71 +120,103 @@ def get_ai_status() -> AIStatusResponse:
     )
 
 
-def _call_gemini_structured(prompt: str, output_schema: Type[T]) -> Tuple[Optional[T], Optional[str]]:
-    """Invoke Google Gemini via the official google-genai SDK with structured JSON validation."""
+def _call_gemini_structured(prompt: str, output_schema: Type[T]) -> Tuple[Optional[T], Optional[str], int]:
+    """Invoke Google Gemini via the official google-genai SDK with structured JSON validation and 1 transient retry."""
     settings = get_settings()
     if not settings.is_gemini_configured:
-        return None, "GEMINI_API_KEY not configured"
+        return None, "GEMINI_API_KEY not configured", status.HTTP_503_SERVICE_UNAVAILABLE
 
-    try:
-        from google import genai
-        from google.genai import types
+    from google import genai
+    from google.genai import types
 
-        client = genai.Client(api_key=settings.gemini_api_key)
-        config_kwargs: Dict[str, Any] = {
-            "system_instruction": TRUTHFUL_SYSTEM_INSTRUCTION,
-            "response_mime_type": "application/json",
-            "response_schema": output_schema,
-            "temperature": 0.2,
-        }
-        if "3.8" in settings.gemini_model:
-            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+    timeout_ms = settings.gemini_timeout_seconds * 1000
+    last_err = "Gemini API request failed."
+    last_code = status.HTTP_502_BAD_GATEWAY
 
-        response = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=prompt,
-            config=types.GenerateContentConfig(**config_kwargs),
-        )
+    for attempt in range(2):
+        try:
+            client = genai.Client(
+                api_key=settings.gemini_api_key,
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
+            config_kwargs: Dict[str, Any] = {
+                "system_instruction": TRUTHFUL_SYSTEM_INSTRUCTION,
+                "response_mime_type": "application/json",
+                "response_schema": output_schema,
+                "temperature": 0.2,
+            }
+            if "3.8" in settings.gemini_model:
+                config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
 
-        if getattr(response, "parsed", None) is not None:
-            parsed = response.parsed
-            if isinstance(parsed, output_schema):
-                return parsed, None
-            return output_schema.model_validate(parsed), None
+            response = client.models.generate_content(
+                model=settings.gemini_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(**config_kwargs),
+            )
 
-        raw_text = (getattr(response, "text", None) or "").strip()
-        if not raw_text:
-            return None, "Gemini returned an empty response."
-        return output_schema.model_validate_json(raw_text), None
-    except (ValidationError, json.JSONDecodeError) as exc:
-        logger.warning("Gemini returned invalid structured JSON: %s", type(exc).__name__)
-        return None, f"Gemini returned invalid structured JSON ({type(exc).__name__})."
-    except Exception as exc:
-        logger.error("Gemini API error: %s", type(exc).__name__)
-        return None, f"Gemini API request failed ({type(exc).__name__})."
+            if getattr(response, "parsed", None) is not None:
+                parsed = response.parsed
+                if isinstance(parsed, output_schema):
+                    return parsed, None, 200
+                return output_schema.model_validate(parsed), None, 200
+
+            raw_text = (getattr(response, "text", None) or "").strip()
+            if not raw_text:
+                last_err = "Gemini returned an empty response."
+                last_code = status.HTTP_502_BAD_GATEWAY
+                continue
+            return output_schema.model_validate_json(raw_text), None, 200
+        except (ValidationError, json.JSONDecodeError) as exc:
+            logger.warning("Gemini returned invalid structured JSON (attempt %d): %s", attempt + 1, type(exc).__name__)
+            last_err = f"Gemini returned invalid structured output ({type(exc).__name__})."
+            last_code = status.HTTP_502_BAD_GATEWAY
+        except Exception as exc:
+            err_name = type(exc).__name__
+            logger.error("Gemini API error (attempt %d): %s", attempt + 1, err_name)
+            is_timeout = "Timeout" in err_name or "timed out" in str(exc).lower()
+            last_err = (
+                f"Gemini API timed out after {settings.gemini_timeout_seconds}s ({err_name}). Please retry."
+                if is_timeout
+                else f"Gemini API request failed ({err_name}). Please retry."
+            )
+            last_code = status.HTTP_504_GATEWAY_TIMEOUT if is_timeout else status.HTTP_502_BAD_GATEWAY
+            # Safe 1-time retry on transient connection/timeout error
+            if attempt == 0 and ("Connect" in err_name or "Timeout" in err_name or "Unavailable" in err_name):
+                time.sleep(0.8)
+                continue
+            break
+
+    return None, last_err, last_code
 
 
-def _missing_questions_for_resume(resume: Resume) -> List[str]:
+def _missing_questions_for_facts(facts: Dict[str, Any]) -> List[str]:
     questions: List[str] = []
-    pd = resume.personal_details
-    if not pd or not pd.full_name.strip():
+    pd = facts.get("personal_details", {})
+    if not (pd.get("full_name") or "").strip():
         questions.append("What is your full legal/professional name?")
-    if not pd or not pd.email.strip():
+    if not pd.get("has_email"):
         questions.append("Which professional email address should recruiters use to contact you?")
-    if not pd or (not pd.github_url and not pd.linkedin_url and not pd.portfolio_url):
+    if not (pd.get("has_github") or pd.get("has_linkedin") or pd.get("has_portfolio")):
         questions.append("Do you have a GitHub, LinkedIn, or portfolio link you can share?")
-    if not resume.education:
+    if not facts.get("education"):
         questions.append("What is your current or highest educational qualification (institution, degree, and years)?")
-    if not resume.projects:
+    if not facts.get("projects"):
         questions.append("Which academic or personal projects can you add to demonstrate your practical skills?")
-    if not resume.skills:
+    if not facts.get("skills"):
         questions.append("Which technical skills can you list along with concrete project or coursework evidence?")
     return questions
 
 
-def generate_summary(resume: Resume, target_role: Optional[str], tone: str) -> AISummaryResponse:
+def _missing_questions_for_resume(resume: Resume) -> List[str]:
+    return _missing_questions_for_facts(_resume_facts_payload(resume))
+
+
+def generate_summary_from_facts(
+    facts: Dict[str, Any],
+    target_role: Optional[str],
+    tone: str,
+) -> AISummaryResponse:
     settings = get_settings()
-    facts = _resume_facts_payload(resume)
 
     if settings.is_gemini_configured:
         prompt = (
@@ -188,7 +226,7 @@ def generate_summary(resume: Resume, target_role: Optional[str], tone: str) -> A
             "List the exact verified_facts_used, ask missing_information_questions for any missing details, "
             "and provide action_verb_suggestions suitable for their projects."
         )
-        parsed, err = _call_gemini_structured(prompt, AISummaryOutput)
+        parsed, err, err_code = _call_gemini_structured(prompt, AISummaryOutput)
         if parsed is not None:
             return AISummaryResponse(
                 mode="gemini",
@@ -197,48 +235,52 @@ def generate_summary(resume: Resume, target_role: Optional[str], tone: str) -> A
                 notice=f"Generated by Google Gemini ({settings.gemini_model}) strictly from your entered data.",
                 result=parsed,
             )
-        demo_notice = (
-            f"DEMO MODE FALLBACK: Gemini API call did not succeed ({err}). "
-            "Showing deterministic summary from your entered facts instead."
-        )
-    else:
-        demo_notice = (
-            "DEMO MODE: GEMINI_API_KEY is not configured. Generated deterministically using only your entered facts."
-        )
+        raise HTTPException(status_code=err_code, detail=err or "Gemini summary generation failed.")
 
-    # Deterministic, strictly truthful fallback
+    # Explicit DEMO MODE when GEMINI_API_KEY is not configured
+    demo_notice = (
+        "DEMO MODE: GEMINI_API_KEY is not configured. Generated deterministically using only your entered facts."
+    )
+
     verified_facts: List[str] = []
     sentences: List[str] = []
 
-    if resume.education:
-        top_edu = resume.education[0]
-        degree_str = f"{top_edu.degree} in {top_edu.field_of_study}".strip() if top_edu.field_of_study else top_edu.degree
-        edu_fact = f"{degree_str} at {top_edu.institution}"
-        verified_facts.append(edu_fact)
-        status_word = "pursuing" if top_edu.is_current else "completed"
-        sentences.append(f"Student {status_word} {degree_str} at {top_edu.institution}.")
+    education = facts.get("education", [])
+    skills = facts.get("skills", [])
+    projects = facts.get("projects", [])
+    experiences = facts.get("experiences", [])
+
+    if education:
+        top_edu = education[0]
+        field = top_edu.get("field_of_study", "")
+        degree = top_edu.get("degree", "")
+        inst = top_edu.get("institution", "")
+        degree_str = f"{degree} in {field}".strip() if field else degree
+        verified_facts.append(f"{degree_str} at {inst}")
+        status_word = "pursuing" if top_edu.get("is_current") else "completed"
+        sentences.append(f"Student {status_word} {degree_str} at {inst}.")
     else:
         sentences.append("Motivated candidate building a verified, project-focused academic profile.")
 
-    if resume.skills:
-        skill_names = [s.name for s in resume.skills[:6]]
+    if skills:
+        skill_names = [s["name"] for s in skills[:6]]
         verified_facts.append(f"Skills with evidence: {', '.join(skill_names)}")
         sentences.append(f"Demonstrated hands-on experience with {', '.join(skill_names)}.")
 
-    if resume.projects:
-        proj_titles = [p.title for p in resume.projects[:2]]
+    if projects:
+        proj_titles = [p["title"] for p in projects[:2]]
         verified_facts.append(f"Projects: {', '.join(proj_titles)}")
         sentences.append(f"Applied technical concepts across projects including {' and '.join(proj_titles)}.")
 
-    if resume.experiences:
-        exp = resume.experiences[0]
-        verified_facts.append(f"Experience: {exp.role} at {exp.organization}")
-        sentences.append(f"Gained practical exposure as {exp.role} at {exp.organization}.")
+    if experiences:
+        exp = experiences[0]
+        verified_facts.append(f"Experience: {exp['role']} at {exp['organization']}")
+        sentences.append(f"Gained practical exposure as {exp['role']} at {exp['organization']}.")
 
     if target_role:
         sentences.append(f"Focused on contributing effectively toward {target_role} opportunities.")
 
-    questions = _missing_questions_for_resume(resume)
+    questions = _missing_questions_for_facts(facts)
     if not target_role:
         questions.append("What specific role, internship, or domain are you targeting?")
 
@@ -254,6 +296,88 @@ def generate_summary(resume: Resume, target_role: Optional[str], tone: str) -> A
             action_verb_suggestions=["Built", "Designed", "Implemented", "Structured", "Tested", "Collaborated"],
         ),
     )
+
+
+def generate_summary(resume: Resume, target_role: Optional[str], tone: str) -> AISummaryResponse:
+    return generate_summary_from_facts(_resume_facts_payload(resume), target_role, tone)
+
+
+@dataclass
+class _SummaryJob:
+    job_id: str
+    owner_id: str
+    status: Literal["pending", "completed", "failed"] = "pending"
+    result: Optional[AISummaryResponse] = None
+    error: Optional[str] = None
+    created_at: float = field(default_factory=time.time)
+
+
+_JOBS_LOCK = threading.Lock()
+_SUMMARY_JOBS: Dict[str, _SummaryJob] = {}
+_JOB_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ascend_ai_job")
+
+
+def _prune_old_jobs_locked() -> None:
+    cutoff = time.time() - 900  # 15 minutes TTL
+    stale = [jid for jid, job in _SUMMARY_JOBS.items() if job.created_at < cutoff]
+    for jid in stale:
+        _SUMMARY_JOBS.pop(jid, None)
+
+
+def create_summary_job(
+    resume: Resume,
+    owner_id: str,
+    target_role: Optional[str],
+    tone: str,
+) -> str:
+    """Enqueue an async summary job detached from the request DB session."""
+    facts = _resume_facts_payload(resume)
+    job_id = secrets.token_urlsafe(12)
+    with _JOBS_LOCK:
+        _prune_old_jobs_locked()
+        _SUMMARY_JOBS[job_id] = _SummaryJob(job_id=job_id, owner_id=owner_id)
+
+    def _run() -> None:
+        try:
+            res = generate_summary_from_facts(facts, target_role, tone)
+            with _JOBS_LOCK:
+                job = _SUMMARY_JOBS.get(job_id)
+                if job:
+                    job.status = "completed"
+                    job.result = res
+        except HTTPException as exc:
+            with _JOBS_LOCK:
+                job = _SUMMARY_JOBS.get(job_id)
+                if job:
+                    job.status = "failed"
+                    job.error = str(exc.detail)
+        except Exception as exc:
+            logger.error("Async AI summary job failed: %s", type(exc).__name__)
+            with _JOBS_LOCK:
+                job = _SUMMARY_JOBS.get(job_id)
+                if job:
+                    job.status = "failed"
+                    job.error = f"AI summary generation failed ({type(exc).__name__})."
+
+    _JOB_EXECUTOR.submit(_run)
+    return job_id
+
+
+def get_summary_job(job_id: str, owner_id: str) -> _SummaryJob:
+    with _JOBS_LOCK:
+        _prune_old_jobs_locked()
+        job = _SUMMARY_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Summary job not found or expired. Please click Retry to generate a new summary.",
+        )
+    if job.owner_id != owner_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this AI job.",
+        )
+    return job
 
 
 def improve_project_description(
@@ -273,7 +397,7 @@ def improve_project_description(
             f"Technologies Listed: {tools or 'None provided'}\n"
             f"Personal Contribution: {contribution or 'None provided'}\n"
         )
-        parsed, err = _call_gemini_structured(prompt, AIProjectImproveOutput)
+        parsed, err, err_code = _call_gemini_structured(prompt, AIProjectImproveOutput)
         if parsed is not None:
             return AIProjectImproveResponse(
                 mode="gemini",
@@ -282,7 +406,7 @@ def improve_project_description(
                 notice=f"Generated by Google Gemini ({settings.gemini_model}) strictly from your project details.",
                 result=parsed,
             )
-        demo_notice = f"DEMO MODE FALLBACK: Gemini API call did not succeed ({err}). Showing rule-based formatting."
+        raise HTTPException(status_code=err_code, detail=err or "Gemini project improvement failed.")
     else:
         demo_notice = "DEMO MODE: GEMINI_API_KEY is not configured. Formatted deterministically from your project text."
 
@@ -331,7 +455,7 @@ def correct_grammar(text: str, context: str) -> AIGrammarResponse:
             f"Improve grammar, clarity, and sentence structure for this {context} text without adding any new facts or claims.\n"
             f"Original text:\n{text}"
         )
-        parsed, err = _call_gemini_structured(prompt, AIGrammarOutput)
+        parsed, err, err_code = _call_gemini_structured(prompt, AIGrammarOutput)
         if parsed is not None:
             return AIGrammarResponse(
                 mode="gemini",
@@ -340,7 +464,7 @@ def correct_grammar(text: str, context: str) -> AIGrammarResponse:
                 notice=f"Grammar review generated by Google Gemini ({settings.gemini_model}).",
                 result=parsed,
             )
-        demo_notice = f"DEMO MODE FALLBACK: Gemini API call did not succeed ({err}). Applied rule-based cleanup."
+        raise HTTPException(status_code=err_code, detail=err or "Gemini grammar check failed.")
     else:
         demo_notice = "DEMO MODE: GEMINI_API_KEY is not configured. Applied deterministic grammar & capitalization cleanup."
 
@@ -381,7 +505,7 @@ def organize_skills(resume: Resume) -> AISkillOrganizeResponse:
             "Do NOT add any new skills not already in the list. Flag any skill whose evidence is vague.\n"
             f"Resume facts JSON:\n{json.dumps(facts, indent=2)}"
         )
-        parsed, err = _call_gemini_structured(prompt, AISkillOrganizeOutput)
+        parsed, err, err_code = _call_gemini_structured(prompt, AISkillOrganizeOutput)
         if parsed is not None:
             return AISkillOrganizeResponse(
                 mode="gemini",
@@ -390,7 +514,7 @@ def organize_skills(resume: Resume) -> AISkillOrganizeResponse:
                 notice=f"Skills organized by Google Gemini ({settings.gemini_model}) strictly from provided evidence.",
                 result=parsed,
             )
-        demo_notice = f"DEMO MODE FALLBACK: Gemini API call did not succeed ({err}). Using deterministic grouping."
+        raise HTTPException(status_code=err_code, detail=err or "Gemini skill organization failed.")
     else:
         demo_notice = "DEMO MODE: GEMINI_API_KEY is not configured. Grouped your skills deterministically using provided evidence."
 
@@ -459,7 +583,7 @@ def review_resume_consistency(resume: Resume) -> AIReviewResponse:
             "missing information, and actionable quality improvements. NEVER invent facts or metrics.\n"
             f"Resume facts JSON:\n{json.dumps(facts, indent=2)}"
         )
-        parsed, err = _call_gemini_structured(prompt, AIReviewOutput)
+        parsed, err, err_code = _call_gemini_structured(prompt, AIReviewOutput)
         if parsed is not None:
             return AIReviewResponse(
                 mode="gemini",
@@ -468,7 +592,7 @@ def review_resume_consistency(resume: Resume) -> AIReviewResponse:
                 notice=f"Consistency & quality audit by Google Gemini ({settings.gemini_model}).",
                 result=parsed,
             )
-        demo_notice = f"DEMO MODE FALLBACK: Gemini API call did not succeed ({err}). Using deterministic audit."
+        raise HTTPException(status_code=err_code, detail=err or "Gemini consistency audit failed.")
     else:
         demo_notice = "DEMO MODE: GEMINI_API_KEY is not configured. Performed deterministic consistency & completeness audit."
 

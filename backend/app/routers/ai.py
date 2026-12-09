@@ -1,8 +1,8 @@
-"""AI Assistant API endpoints backed by Google Gemini (with explicit DEMO MODE fallback and rate limiting)."""
+"""AI Assistant API endpoints backed by Google Gemini (with async job support, DEMO MODE when unconfigured, and rate limiting)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -16,6 +16,8 @@ from app.schemas.ai import (
     AISkillOrganizeRequest,
     AISkillOrganizeResponse,
     AIStatusResponse,
+    AISummaryJobCreated,
+    AISummaryJobStatus,
     AISummaryRequest,
     AISummaryResponse,
 )
@@ -40,6 +42,32 @@ def generate_ai_summary(
 ) -> AISummaryResponse:
     resume = get_owned_resume_or_404(db, payload.resume_id, owner_id)
     return ai_service.generate_summary(resume, payload.target_role, payload.tone)
+
+
+@router.post("/jobs/summary", response_model=AISummaryJobCreated, status_code=status.HTTP_202_ACCEPTED)
+def start_ai_summary_job(
+    payload: AISummaryRequest,
+    owner_id: str = Depends(enforce_ai_rate_limit),
+    db: Session = Depends(get_db),
+) -> AISummaryJobCreated:
+    """Start summary generation asynchronously so proxy 100s timeouts cannot interrupt Gemini."""
+    resume = get_owned_resume_or_404(db, payload.resume_id, owner_id)
+    job_id = ai_service.create_summary_job(resume, owner_id, payload.target_role, payload.tone)
+    return AISummaryJobCreated(job_id=job_id, status="pending")
+
+
+@router.get("/jobs/{job_id}", response_model=AISummaryJobStatus)
+def get_ai_summary_job(
+    job_id: str,
+    owner_id: str = Depends(get_current_owner_id),
+) -> AISummaryJobStatus:
+    job = ai_service.get_summary_job(job_id, owner_id)
+    return AISummaryJobStatus(
+        job_id=job.job_id,
+        status=job.status,
+        result=job.result,
+        error=job.error,
+    )
 
 
 @router.post("/project-improve", response_model=AIProjectImproveResponse)

@@ -121,3 +121,15 @@ class AIStatusResponse(BaseModel):
     mode: Literal["gemini", "demo"]
     model: str
     message: str
+
+
+class AISummaryJobCreated(BaseModel):
+    job_id: str
+    status: Literal["pending", "completed", "failed"] = "pending"
+
+
+class AISummaryJobStatus(BaseModel):
+    job_id: str
+    status: Literal["pending", "completed", "failed"]
+    result: Optional[AISummaryResponse] = None
+    error: Optional[str] = None

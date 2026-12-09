@@ -37,6 +37,7 @@ class Settings:
             self.gemini_api_key = raw_api_key
 
         self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+        self.gemini_timeout_seconds: int = max(10, int(os.getenv("GEMINI_TIMEOUT_SECONDS", "120")))
 
         raw_secret = os.getenv("SESSION_SECRET", "").strip()
         if not raw_secret or raw_secret == "change-me-to-a-long-random-secret-in-production":

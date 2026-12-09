@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   Check,
@@ -48,6 +48,8 @@ export function AIAssistantPage() {
   const [targetRole, setTargetRole] = useState("");
   const [tone, setTone] = useState<"concise" | "academic" | "technical">("concise");
   const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryElapsedSec, setSummaryElapsedSec] = useState(0);
+  const summaryInFlightRef = useRef(false);
   const [summaryResp, setSummaryResp] = useState<AIEnvelope<AISummaryOutput> | null>(null);
   const [editableSummary, setEditableSummary] = useState("");
 
@@ -72,9 +74,22 @@ export function AIAssistantPage() {
   const [reviewResp, setReviewResp] = useState<AIEnvelope<AIReviewOutput> | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!summaryLoading) {
+      setSummaryElapsedSec(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setSummaryElapsedSec((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [summaryLoading]);
+
   const handleGenerateSummary = async () => {
-    if (!activeResume) return;
+    if (!activeResume || summaryInFlightRef.current) return;
+    summaryInFlightRef.current = true;
     setSummaryLoading(true);
+    setSummaryElapsedSec(0);
     setLastError(null);
     try {
       const resp = await resumeApi.generateSummary(activeResume.id, targetRole, tone);
@@ -85,6 +100,7 @@ export function AIAssistantPage() {
       setLastError(msg);
       showToast(msg, "error");
     } finally {
+      summaryInFlightRef.current = false;
       setSummaryLoading(false);
     }
   };
@@ -236,13 +252,22 @@ export function AIAssistantPage() {
         </div>
 
         {lastError && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-sm text-rose-200 flex items-center justify-between gap-3">
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-sm text-rose-200 flex flex-wrap items-center justify-between gap-3">
             <span className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" /> {lastError}
             </span>
-            <button onClick={() => setLastError(null)} className="text-xs font-semibold underline">
-              Dismiss
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={handleGenerateSummary}
+                disabled={summaryLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 border border-rose-400/40 px-3 py-1 text-xs font-semibold text-rose-100 hover:bg-rose-500/30 disabled:opacity-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Retry
+              </button>
+              <button onClick={() => setLastError(null)} className="text-xs font-semibold underline">
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
@@ -305,7 +330,15 @@ export function AIAssistantPage() {
             </div>
           </div>
 
-          {summaryLoading && <AISkeletonLoader label="ASCEND AI is drafting your summary from verified facts..." />}
+          {summaryLoading && (
+            <AISkeletonLoader
+              label={
+                summaryElapsedSec >= 10
+                  ? `ASCEND AI is drafting your summary from verified facts... (${summaryElapsedSec}s — Gemini is still processing)`
+                  : `ASCEND AI is drafting your summary from verified facts... (${summaryElapsedSec}s)`
+              }
+            />
+          )}
 
           {!summaryLoading && summaryResp && (
             <div className="rounded-2xl border border-indigo-400/35 bg-[#10182B] p-5 space-y-4">

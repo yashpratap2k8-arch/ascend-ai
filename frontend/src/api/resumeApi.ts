@@ -1,4 +1,5 @@
-import { api } from "./client";
+import axios from "axios";
+import { AI_TIMEOUT_MS, api } from "./client";
 import type {
   AIEnvelope,
   AIGrammarOutput,
@@ -22,6 +23,20 @@ import type {
   SkillPayload,
   TemplateId,
 } from "../types/resume";
+
+interface AISummaryJobCreated {
+  job_id: string;
+  status: "pending" | "completed" | "failed";
+}
+
+interface AISummaryJobStatus {
+  job_id: string;
+  status: "pending" | "completed" | "failed";
+  result: AIEnvelope<AISummaryOutput> | null;
+  error: string | null;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const resumeApi = {
   listResumes: async (): Promise<ResumeListItem[]> => {
@@ -181,12 +196,62 @@ export const resumeApi = {
     target_role: string,
     tone: "concise" | "academic" | "technical"
   ): Promise<AIEnvelope<AISummaryOutput>> => {
-    const res = await api.post<AIEnvelope<AISummaryOutput>>("/api/ai/summary", {
+    const body = {
       resume_id,
       target_role: target_role || null,
       tone,
-    });
-    return res.data;
+    };
+
+    try {
+      // Async job avoids reverse-proxy 100s timeouts on slow Gemini reasoning calls
+      let startRes;
+      try {
+        startRes = await api.post<AISummaryJobCreated>("/api/ai/jobs/summary", body, { timeout: 30000 });
+      } catch (startErr) {
+        if (axios.isAxiosError(startErr) && (startErr.code === "ERR_NETWORK" || startErr.response?.status === 502 || startErr.response?.status === 503)) {
+          // One safe retry in case Render free instance was waking up
+          await sleep(1500);
+          startRes = await api.post<AISummaryJobCreated>("/api/ai/jobs/summary", body, { timeout: 30000 });
+        } else {
+          throw startErr;
+        }
+      }
+
+      const jobId = startRes.data.job_id;
+      const deadline = Date.now() + AI_TIMEOUT_MS;
+      let transientErrors = 0;
+
+      while (Date.now() < deadline) {
+        await sleep(2000);
+        try {
+          const poll = await api.get<AISummaryJobStatus>(`/api/ai/jobs/${jobId}`, { timeout: 20000 });
+          transientErrors = 0;
+          if (poll.data.status === "completed" && poll.data.result) {
+            return poll.data.result;
+          }
+          if (poll.data.status === "failed") {
+            throw new Error(poll.data.error || "Gemini summary generation failed. Please retry.");
+          }
+        } catch (pollErr) {
+          if (axios.isAxiosError(pollErr) && (!pollErr.response || pollErr.response.status >= 500) && transientErrors < 2) {
+            transientErrors += 1;
+            continue;
+          }
+          throw pollErr;
+        }
+      }
+
+      throw new Error(`Summary generation exceeded ${Math.round(AI_TIMEOUT_MS / 1000)}s timeout. Please click Retry.`);
+    } catch (err) {
+      // Fallback to direct sync endpoint if backend does not yet expose /api/ai/jobs/summary (404)
+      if (axios.isAxiosError(err) && err.response?.status === 404) {
+        const res = await api.post<AIEnvelope<AISummaryOutput>>("/api/ai/summary", body, {
+          timeout: AI_TIMEOUT_MS,
+        });
+        return res.data;
+      }
+      throw err;
+    }
   },
 
   improveProject: async (payload: {
@@ -197,22 +262,36 @@ export const resumeApi = {
     tools: string;
     contribution: string;
   }): Promise<AIEnvelope<AIProjectImproveOutput>> => {
-    const res = await api.post<AIEnvelope<AIProjectImproveOutput>>("/api/ai/project-improve", payload);
+    const res = await api.post<AIEnvelope<AIProjectImproveOutput>>("/api/ai/project-improve", payload, {
+      timeout: AI_TIMEOUT_MS,
+    });
     return res.data;
   },
 
   checkGrammar: async (text: string, context = "resume_section"): Promise<AIEnvelope<AIGrammarOutput>> => {
-    const res = await api.post<AIEnvelope<AIGrammarOutput>>("/api/ai/grammar", { text, context });
+    const res = await api.post<AIEnvelope<AIGrammarOutput>>(
+      "/api/ai/grammar",
+      { text, context },
+      { timeout: AI_TIMEOUT_MS }
+    );
     return res.data;
   },
 
   organizeSkills: async (resume_id: number): Promise<AIEnvelope<AISkillOrganizeOutput>> => {
-    const res = await api.post<AIEnvelope<AISkillOrganizeOutput>>("/api/ai/skills-organize", { resume_id });
+    const res = await api.post<AIEnvelope<AISkillOrganizeOutput>>(
+      "/api/ai/skills-organize",
+      { resume_id },
+      { timeout: AI_TIMEOUT_MS }
+    );
     return res.data;
   },
 
   reviewResume: async (resume_id: number): Promise<AIEnvelope<AIReviewOutput>> => {
-    const res = await api.post<AIEnvelope<AIReviewOutput>>("/api/ai/review", { resume_id });
+    const res = await api.post<AIEnvelope<AIReviewOutput>>(
+      "/api/ai/review",
+      { resume_id },
+      { timeout: AI_TIMEOUT_MS }
+    );
     return res.data;
   },
 };
