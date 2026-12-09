@@ -120,6 +120,91 @@ def get_ai_status() -> AIStatusResponse:
     )
 
 
+def _sanitize_gemini_error(raw: str, api_key: str) -> str:
+    """Strip any API keys or URL key query parameters from upstream exception messages."""
+    cleaned = raw or ""
+    if api_key:
+        cleaned = cleaned.replace(api_key, "[REDACTED]")
+    cleaned = re.sub(r"([?&]key=)[^&\s\"']+", r"\1[REDACTED]", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\bAQ\.[A-Za-z0-9_-]{12,}\b", "[REDACTED]", cleaned)
+    cleaned = re.sub(r"\bAIza[0-9A-Za-z_-]{12,}\b", "[REDACTED]", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:240] if len(cleaned) > 240 else cleaned
+
+
+def _map_gemini_exception(
+    exc: Exception,
+    model: str,
+    timeout_seconds: int,
+    api_key: str,
+) -> Tuple[int, str, bool]:
+    """Map Google Gemini SDK/HTTP exceptions to (http_status, actionable_message, should_retry)."""
+    err_name = type(exc).__name__
+    raw_code = getattr(exc, "code", None)
+    upstream_code: Optional[int] = int(raw_code) if isinstance(raw_code, int) else None
+    google_status = str(getattr(exc, "status", "") or "").strip()
+    raw_msg = getattr(exc, "message", None) or str(exc)
+    clean_msg = _sanitize_gemini_error(str(raw_msg), api_key) or err_name
+
+    code_label = f"{upstream_code} {google_status}".strip() if upstream_code else (google_status or err_name)
+
+    if upstream_code == 400:
+        return (
+            status.HTTP_400_BAD_REQUEST,
+            f"Gemini rejected the request ({code_label}): {clean_msg}",
+            False,
+        )
+    if upstream_code == 401:
+        return (
+            status.HTTP_502_BAD_GATEWAY,
+            f"Gemini API authentication failed ({code_label}): verify GEMINI_API_KEY configuration. ({clean_msg})",
+            False,
+        )
+    if upstream_code == 403:
+        return (
+            status.HTTP_502_BAD_GATEWAY,
+            f"Gemini API permission denied ({code_label}): verify API key permissions or quota. ({clean_msg})",
+            False,
+        )
+    if upstream_code == 404:
+        return (
+            status.HTTP_502_BAD_GATEWAY,
+            f"Gemini model '{model}' was not found or is unsupported ({code_label}): {clean_msg}",
+            False,
+        )
+    if upstream_code == 429 or "RESOURCE_EXHAUSTED" in google_status.upper():
+        return (
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Gemini API rate limit or quota exceeded ({code_label}): {clean_msg}. Please wait a moment and retry.",
+            True,
+        )
+
+    is_timeout = upstream_code == 504 or "Timeout" in err_name or "timed out" in clean_msg.lower()
+    if is_timeout:
+        return (
+            status.HTTP_504_GATEWAY_TIMEOUT,
+            f"Gemini API timed out after {timeout_seconds}s ({code_label}): {clean_msg}. Please retry.",
+            True,
+        )
+
+    is_transient_upstream = (
+        upstream_code in {500, 502, 503}
+        or any(tok in err_name for tok in ("Connect", "Unavailable", "ServerError"))
+    )
+    if is_transient_upstream:
+        return (
+            status.HTTP_502_BAD_GATEWAY,
+            f"Gemini upstream service error ({code_label}): {clean_msg}. Please retry.",
+            True,
+        )
+
+    return (
+        status.HTTP_502_BAD_GATEWAY,
+        f"Gemini API request failed ({code_label}): {clean_msg}. Please retry.",
+        False,
+    )
+
+
 def _call_gemini_structured(prompt: str, output_schema: Type[T]) -> Tuple[Optional[T], Optional[str], int]:
     """Invoke Google Gemini via the official google-genai SDK with structured JSON validation and 1 transient retry."""
     settings = get_settings()
@@ -171,20 +256,17 @@ def _call_gemini_structured(prompt: str, output_schema: Type[T]) -> Tuple[Option
             last_err = f"Gemini returned invalid structured output ({type(exc).__name__})."
             last_code = status.HTTP_502_BAD_GATEWAY
         except Exception as exc:
-            err_name = type(exc).__name__
-            logger.error("Gemini API error (attempt %d): %s", attempt + 1, err_name)
-            is_timeout = "Timeout" in err_name or "timed out" in str(exc).lower()
-            last_err = (
-                f"Gemini API timed out after {settings.gemini_timeout_seconds}s ({err_name}). Please retry."
-                if is_timeout
-                else f"Gemini API request failed ({err_name}). Please retry."
+            mapped_code, mapped_err, should_retry = _map_gemini_exception(
+                exc=exc,
+                model=settings.gemini_model,
+                timeout_seconds=settings.gemini_timeout_seconds,
+                api_key=settings.gemini_api_key,
             )
-            last_code = status.HTTP_504_GATEWAY_TIMEOUT if is_timeout else status.HTTP_502_BAD_GATEWAY
-            # Safe 1-time retry on transient connection, timeout, or upstream ServerError
-            if attempt == 0 and any(
-                token in err_name for token in ("Connect", "Timeout", "Unavailable", "ServerError")
-            ):
-                time.sleep(0.8)
+            logger.error("Gemini API error (attempt %d): %s", attempt + 1, mapped_err)
+            last_code = mapped_code
+            last_err = mapped_err
+            if attempt == 0 and should_retry:
+                time.sleep(1.0 if mapped_code == status.HTTP_429_TOO_MANY_REQUESTS else 0.8)
                 continue
             break
 

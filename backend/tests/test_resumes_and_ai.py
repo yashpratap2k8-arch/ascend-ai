@@ -483,3 +483,123 @@ def test_gemini_configured_failure_does_not_fallback_to_demo_mode(
     assert "timed out" in resp.json()["detail"].lower()
 
 
+def test_gemini_429_resource_exhausted_retries_and_maps_clearly(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify HTTP 429 RESOURCE_EXHAUSTED retries once safely and returns 429 if exhausted."""
+    from types import SimpleNamespace
+    from google import genai
+    from google.genai.errors import ClientError
+    from app import config
+    from app.schemas.ai import AISummaryOutput
+
+    monkeypatch.setenv("GEMINI_API_KEY", "unit-test-placeholder-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    config.get_settings.cache_clear()
+
+    attempts = {"count": 0}
+
+    class _Flaky429Models:
+        def generate_content(self, **_kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise ClientError(
+                    429,
+                    {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded for minute."}},
+                )
+            return SimpleNamespace(
+                parsed=AISummaryOutput(
+                    generated_summary="Recovered after 429 retry.",
+                    verified_facts_used=["B.Tech CSE"],
+                    missing_information_questions=[],
+                    action_verb_suggestions=["Built"],
+                )
+            )
+
+    monkeypatch.setattr(genai, "Client", lambda **_kw: SimpleNamespace(models=_Flaky429Models()))
+    headers = _auth_headers(client, "retry-429-user")
+    rid = client.post("/api/resumes/seed-sample", headers=headers).json()["id"]
+
+    ok_resp = client.post(
+        "/api/ai/summary",
+        headers=headers,
+        json={"resume_id": rid, "target_role": "Backend Intern", "tone": "concise"},
+    )
+    assert ok_resp.status_code == 200
+    assert attempts["count"] == 2
+    assert ok_resp.json()["mode"] == "gemini"
+
+    # Now verify exhausted 429 returns HTTP 429 with Google status and message
+    class _Always429Models:
+        def generate_content(self, **_kwargs):
+            raise ClientError(
+                429,
+                {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Rate limit reached."}},
+            )
+
+    monkeypatch.setattr(genai, "Client", lambda **_kw: SimpleNamespace(models=_Always429Models()))
+    fail_resp = client.post(
+        "/api/ai/summary",
+        headers=headers,
+        json={"resume_id": rid, "target_role": "Backend Intern", "tone": "concise"},
+    )
+    config.get_settings.cache_clear()
+    assert fail_resp.status_code == 429
+    detail = fail_resp.json()["detail"]
+    assert "429 RESOURCE_EXHAUSTED" in detail
+    assert "Rate limit reached" in detail
+
+
+@pytest.mark.parametrize(
+    "upstream_code,google_status,google_msg,expected_http,expected_fragment",
+    [
+        (400, "INVALID_ARGUMENT", "Invalid schema field", 400, "400 INVALID_ARGUMENT"),
+        (401, "UNAUTHENTICATED", "Invalid key ?key=AQ.SecretTestToken1234567890", 502, "401 UNAUTHENTICATED"),
+        (403, "PERMISSION_DENIED", "Project billing disabled", 502, "403 PERMISSION_DENIED"),
+        (404, "NOT_FOUND", "Model not found for API version", 502, "404 NOT_FOUND"),
+    ],
+)
+def test_gemini_client_error_mapping_and_secret_redaction(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    upstream_code: int,
+    google_status: str,
+    google_msg: str,
+    expected_http: int,
+    expected_fragment: str,
+) -> None:
+    """Verify 400/401/403/404 ClientErrors map clearly and never leak API keys."""
+    from types import SimpleNamespace
+    from google import genai
+    from google.genai.errors import ClientError
+    from app import config
+
+    fake_secret = "AQ.SecretTestToken1234567890"
+    monkeypatch.setenv("GEMINI_API_KEY", fake_secret)
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    config.get_settings.cache_clear()
+
+    class _ErrorModels:
+        def generate_content(self, **_kwargs):
+            raise ClientError(
+                upstream_code,
+                {"error": {"code": upstream_code, "status": google_status, "message": google_msg}},
+            )
+
+    monkeypatch.setattr(genai, "Client", lambda **_kw: SimpleNamespace(models=_ErrorModels()))
+    headers = _auth_headers(client, f"err-{upstream_code}-user")
+    rid = client.post("/api/resumes/seed-sample", headers=headers).json()["id"]
+
+    resp = client.post(
+        "/api/ai/summary",
+        headers=headers,
+        json={"resume_id": rid, "target_role": "Intern", "tone": "concise"},
+    )
+    config.get_settings.cache_clear()
+    assert resp.status_code == expected_http
+    detail = resp.json()["detail"]
+    assert expected_fragment in detail
+    assert fake_secret not in detail
+
+
+
